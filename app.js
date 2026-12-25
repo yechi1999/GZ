@@ -5,9 +5,13 @@
 const STORAGE_KEY = 'local-workbench-v2';
 const LEGACY_STORAGE_KEY = 'local-workbench-v1';
 const UPDATE_URL_KEY = 'local-workbench-update-url';
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.5.0';
 const APP_DATE = '2026-12-25';
 const CHANGELOG = [
+  { v: '2.5.0', date: '2026-12-25', items: [
+    '「新增分配」保留按具体位置的目标填空，新增可选的「按办事处锁定合计」：填入领导下达的各办事处年底远传模式管理目标后，自动换算为该站新增并锁定行合计，未填站点按总表占比补余',
+    '锁定时先满足行合计与位置目标，再进行逐位置分类占比差微调；页面与导出 Excel 同步显示锁定状态与行约束，按年度独立保存'
+  ]},
   { v: '2.4.0', date: '2026-12-25', items: [
     '1–2 月也纳入正常调动，年度任务按 1–11 月共 11 个有效月滚动分摊净剩余，尽量在 11 月末完成；12 月仍尽量不新增',
     '年度计划月均参考同步改为 ÷ 11，页面说明与导出 Excel 口径一致'
@@ -102,7 +106,7 @@ function toast(msg) {
 function emptyState() {
   return { version: 2, year: null, sites: [], positions: POSITIONS.slice(),
            months: {}, target: POSITIONS.map(() => 0), targets: {}, targetSources: {},
-           targetSource: '', progressRef: {}, manualAlloc: {}, sources: {}, years: [],
+           siteTargets: {}, targetSource: '', progressRef: {}, manualAlloc: {}, sources: {}, years: [],
            appVersion: APP_VERSION };
 }
 function loadState() {
@@ -126,6 +130,7 @@ function migrate(s) {
   s.target = s.target || POSITIONS.map(() => 0);
   s.targets = s.targets || {};
   s.targetSources = s.targetSources || {};
+  s.siteTargets = s.siteTargets || {};
   s.sources = s.sources || {};
   s.years = Array.isArray(s.years) ? s.years.map(Number) : [];
   if (s.year) {
@@ -265,13 +270,15 @@ function computeShare(T, Y) {
            remoteShareRow: Yi.map(v => Yt ? v / Yt : 0) };
 }
 
-/* ③ 新增分配：种子 + 迭代比例拟合 + 逐列整数校准 */
-function computeAllocation(T, Y, C) {
+/* ③ 新增分配：种子 + 迭代比例拟合 + 逐列整数校准
+   rowTarget 可选：各站新增合计（来自领导办事处目标），传入时行合计严格对齐该值 */
+function computeAllocation(T, Y, C, rowTarget) {
   const ns = T.length, np = T[0].length;
   const sh = computeShare(T, Y);
   const Ct = sum(C);
   const c = Ct / sh.Tt;
-  const R_i = sh.Ti.map(v => c * v);
+  const rowLocked = Array.isArray(rowTarget) && rowTarget.length === ns;
+  const R_i = rowLocked ? rowTarget.slice() : sh.Ti.map(v => c * v);
   // 种子 = 总表占比 × (远传现有 + 新增) − 远传现有，负值截断为 0
   const seed = T.map((row, i) => row.map((v, j) =>
     Math.max(0, (sh.Tj[j] ? v / sh.Tj[j] : 0) * (sh.Yj[j] + C[j]) - Y[i][j])));
@@ -298,7 +305,8 @@ function computeAllocation(T, Y, C) {
     for (let k = 0; k < rest; k++) fl[order[k % order.length].i]++;
     for (let i = 0; i < ns; i++) X[i][j] = fl[i];
   }
-  // 成对微调：列合计不变，令各站 新增÷总表数 更接近 c
+  // 成对微调：列合计不变，令各站 新增÷总表数 更接近 R_i
+  const cap = T.map((row, i) => row.map((v, j) => Math.max(0, v - Y[i][j])));
   for (let round = 0; round < ns * np * 2; round++) {
     const rsum = rowSums(X);
     const dev = rsum.map((v, i) => v - R_i[i]);
@@ -306,7 +314,8 @@ function computeAllocation(T, Y, C) {
     if (dev[hi] - dev[lo] < 1) break;
     let best = null;
     for (let j = 0; j < np; j++) {
-      if (X[hi][j] <= 0 || X[lo][j] >= A[lo][j] + 1) continue;
+      if (X[hi][j] <= 0) continue;
+      if (rowLocked ? X[lo][j] >= cap[lo][j] : X[lo][j] >= A[lo][j] + 1) continue;
       const score = A[hi][j] + A[lo][j];
       if (!best || score > best.score) best = { j, score };
     }
@@ -314,13 +323,32 @@ function computeAllocation(T, Y, C) {
     X[hi][best.j]--;
     X[lo][best.j]++;
   }
+  // 锁定模式下再做行合计整数校准：同列换量，列合计不变，行合计严格等于领导目标
+  if (rowLocked) {
+    const targetR = R_i.map(Math.round);
+    for (let guard = 0; guard < ns * np * 500; guard++) {
+      const dev = rowSums(X).map((v, i) => v - targetR[i]);
+      const hi = dev.indexOf(Math.max(...dev)), lo = dev.indexOf(Math.min(...dev));
+      if (dev[hi] <= 0 || dev[lo] >= 0) break;
+      let best = null;
+      for (let j = 0; j < np; j++) {
+        if (X[hi][j] <= 0 || X[lo][j] >= cap[lo][j]) continue;
+        const score = Math.min(X[hi][j], cap[lo][j] - X[lo][j]);
+        if (!best || score > best.score) best = { j, score };
+      }
+      if (!best) break;
+      X[hi][best.j]--;
+      X[lo][best.j]++;
+    }
+    R_i.splice(0, ns, ...targetR);
+  }
   // 逐位置分类的占比差微调：2×2 换量，行合计、列合计均不变
   const refine = refineDiffSpread(X, T, Y, sh, C);
   // 占比差 = 新增后远传占比 − 总表占比，每列合计 ≈ 0
   const YjNew = sh.Yj.map((v, j) => v + C[j]);
   const diff = X.map((row, i) => row.map((v, j) =>
     (YjNew[j] ? (Y[i][j] + v) / YjNew[j] : 0) - (sh.Tj[j] ? T[i][j] / sh.Tj[j] : 0)));
-  return { c, R_i, C, seed, A, X, diff, iters, share: sh, YjNew, refine,
+  return { c, R_i, C, seed, A, X, diff, iters, share: sh, YjNew, refine, rowLocked,
            diffSpread: refine.after, diffSpreadBefore: refine.before,
            rowRatio: rowSums(X).map((v, i) => sh.Ti[i] ? v / sh.Ti[i] : 0),
            rowSum: rowSums(X), colSum: colSums(X) };
@@ -604,9 +632,10 @@ function buildAllocationSheet() {
   const T = getTotal(baseMonthKey()), Y = getRemote(baseMonthKey()), C = state.target;
   if (!T || !Y) return [['尚未导入 ' + state.year + ' 年年初基础数据', ...state.positions, '合计'],
     [state.year + ' 年度目标', ...C, sum(C)]];
-  const alloc = computeAllocation(T, Y, C);
+  const rt = siteRowTarget();
+  const alloc = computeAllocation(T, Y, C, rt.ok ? rt.R : null);
   const aoa = [
-    ['位置', ...state.positions, '合计', '行约束 R=c×该站总表数', '新增/总表数'],
+    ['位置', ...state.positions, '合计', rt.ok && rt.R ? '行约束 R（办事处锁定 / 总表占比补余）' : '行约束 R=c×该站总表数', '新增/总表数'],
     ...state.sites.map((s, i) => [s, ...alloc.X[i], alloc.rowSum[i], +alloc.R_i[i].toFixed(2), +alloc.rowRatio[i].toFixed(6)]),
     ['列合计/目标', ...alloc.colSum, sum(alloc.colSum), '', +alloc.c.toFixed(6)],
     [],
@@ -618,7 +647,11 @@ function buildAllocationSheet() {
     [],
     ['目标表数（年初远传 + 分配新增）', ...state.positions, '总计'],
     ...state.sites.map((s, i) => [s, ...Y[i].map((v, j) => v + alloc.X[i][j]), sum(Y[i].map((v, j) => v + alloc.X[i][j]))]),
-    ['总计', ...colSums(Y).map((v, j) => v + C[j]), sum(colSums(Y)) + sum(C)]
+    ['总计', ...colSums(Y).map((v, j) => v + C[j]), sum(colSums(Y)) + sum(C)],
+    [],
+    [rt.ok && rt.R
+      ? `按办事处锁定：已填 ${rt.locked} 站，新增合计 ${rt.S}；${rt.full ? '全部站点已锁定' : '其余站点按总表占比分摊剩余 ' + (rt.Ct - rt.S) + ' 表'};各站年底目标 = 年初远传 + 锁定新增`
+      : '按办事处锁定：未启用，行约束按总表占比自动计算']
   ];
   return aoa;
 }
@@ -721,11 +754,37 @@ function buildOverviewSheet() {
   return aoa;
 }
 
+/* 领导办事处目标（可选）：按「年底远传模式管理目标」填入，换算为该站新增 = 年底目标 − 年初远传
+   已填站点锁定其新增合计；未填站点按总表占比分摊剩余新增量，保证行合计之和 = 位置目标合计 */
+function siteRowTarget() {
+  const T = getTotal(baseMonthKey()), Y = getRemote(baseMonthKey());
+  if (!T || !Y || !state.sites.length) return { ok: true, locked: 0, full: false, R: null };
+  const map = (state.siteTargets || {})[String(state.year)] || {};
+  const Ct = sum(state.target);
+  const Ti = rowSums(T);
+  const out = state.sites.map((s, i) => {
+    const raw = map[s];
+    if (raw === undefined || raw === null || raw === '' || !Number.isFinite(Number(raw))) return null;
+    return Math.max(0, Math.round(Number(raw) - sum(Y[i])));
+  });
+  const locked = out.filter(v => v !== null).length;
+  if (!locked) return { ok: true, locked: 0, full: false, R: null };
+  const S = out.reduce((a, v) => a + (v || 0), 0);
+  const full = locked === state.sites.length;
+  if (S > Ct) return { ok: false, reason: 'over', locked, full, S, Ct, R: null };
+  if (full && S !== Ct) return { ok: false, reason: 'mismatch', locked, full, S, Ct, R: null };
+  const unknownTi = Ti.reduce((a, v, i) => out[i] === null ? a + v : a, 0);
+  const rest = Ct - S;
+  const R = out.map((v, i) => v !== null ? v : (unknownTi > 0 ? rest * Ti[i] / unknownTi : 0));
+  return { ok: true, locked, full, S, Ct, R };
+}
+
 /* ---------------- 渲染 ---------------- */
 function currentAlloc() {
   const T = getTotal(baseMonthKey()), Y = getRemote(baseMonthKey());
   if (!T || !Y) return null;
-  return computeAllocation(T, Y, state.target);
+  const rt = siteRowTarget();
+  return computeAllocation(T, Y, state.target, rt.ok ? rt.R : null);
 }
 function renderNav() {
   document.getElementById('moduleNav').innerHTML = MODULES.map(m => `
@@ -966,8 +1025,15 @@ function renderShare() {
 function renderAlloc() {
   if (!state.year) return '<div class="card">暂无年度数据，导入 Excel 后年度将由文件名自动识别。</div>';
   const T = getTotal(baseMonthKey()), Y = getRemote(baseMonthKey());
-  const a = (T && Y) ? computeAllocation(T, Y, state.target) : null;
+  const rt = siteRowTarget();
+  const a = (T && Y) ? computeAllocation(T, Y, state.target, rt.ok ? rt.R : null) : null;
   const mode = ui.allocMode;
+  const siteMap = (state.siteTargets || {})[String(state.year)] || {};
+  const rtMsg = !rt.ok
+    ? `<b>暂未启用锁定</b>：已填站点换算新增合计 ${fmt(rt.S)}，位置目标合计 ${fmt(rt.Ct)}，相差 ${fmt(rt.S - rt.Ct)} 表；请调整位置目标或办事处目标使两者一致后再启用。`
+    : (rt.ok && rt.R
+      ? `<b>已启用锁定</b>：已锁定 ${rt.locked} 站新增合计 ${fmt(rt.S)}；${rt.full ? '全部办事处已锁定，行合计严格等于所填年底目标' : '其余 ' + (state.sites.length - rt.locked) + ' 站按总表占比分摊剩余 ' + fmt(rt.Ct - rt.S) + ' 表'}。上方各位置目标合计 ${fmt(rt.Ct)} 保持不变。`
+      : '未启用：填入任一办事处的年底目标后，该站新增合计将被锁定；全部留空则仍完全按总表占比分配。');
   let html = `<div class="card">
     <div class="card-head"><div><div class="card-title">${state.year} 年度新增目标（按具体位置）</div>
       <div class="card-sub">目标按年度独立保存，切换右上角「年度」可编辑其他年份；修改后自动重新计算分配</div></div>
@@ -975,8 +1041,21 @@ function renderAlloc() {
     <div class="target-grid">${state.positions.map((p, j) => `
       <div class="target-item"><label>${esc(p)}</label>
         <input type="number" min="0" step="1" data-target="${j}" value="${state.target[j] || 0}"></div>`).join('')}</div>
+    <div class="card-head" style="padding:0 0 8px"><div>
+      <div class="card-title" style="font-size:14px">按办事处锁定合计（可选）</div>
+      <div class="card-sub">领导分配下来后，填入各办事处「${state.year}年底远传模式管理目标」；换算新增 = 年底目标 − 年初远传。留空仍按总表占比自动分配，上方位置目标始终保留。</div></div>
+      <span class="tag ${!rt.ok ? 'red' : (rt.ok && rt.R ? 'green' : 'gray')}">${!rt.ok ? '目标不一致' : (rt.ok && rt.R ? '已锁定 ' + rt.locked + ' 站' : '未启用')}</span></div>
+    <div class="target-grid">${state.sites.map((s, i) => {
+      const raw = siteMap[s];
+      const has = raw !== undefined && raw !== null && raw !== '' && Number.isFinite(Number(raw));
+      const inc = has ? Math.max(0, Math.round(Number(raw) - (Y ? sum(Y[i]) : 0))) : null;
+      return `<div class="target-item"><label>${esc(s)} · 年初远传 ${fmt(Y ? sum(Y[i]) : 0)}</label>
+        <input type="number" min="0" step="1" data-site-target="${i}" placeholder="年底目标（可留空）" value="${has ? Number(raw) : ''}">
+        <div class="muted" style="font-size:11px;margin-top:4px">${has ? (Y ? '换算新增 ' + fmt(inc) : '导入年初数据后换算') : '未锁定'}</div></div>`;
+    }).join('')}</div>
+    <div class="notice" style="margin-bottom:14px">${Y ? rtMsg : '导入年初基础数据后可按办事处锁定合计。'}</div>
     <div class="formula">
-      ${a ? `<b>分配逻辑</b>：c = 新增合计 ÷ 全表总表数 = <code>${fmt(a.c, 6)}</code>；行约束 R = c × 该站总表数；列约束 C = 各位置新增目标。<br>
+      ${a ? `<b>分配逻辑</b>：c = 新增合计 ÷ 全表总表数 = <code>${fmt(a.c, 6)}</code>；行约束 R = ${a.rowLocked ? '所填办事处年底目标 − 年初远传（已锁定，未填站点按总表占比补余）' : 'c × 该站总表数'}；列约束 C = 各位置新增目标。<br>
       种子 = 总表占比 × (远传现有 + 新增) − 远传现有（负值截断为 0）→ 迭代比例拟合 ${a.iters} 次收敛 → 逐列整数校准，列合计严格等于目标，各站新增÷总表数基本相等。<br>
       再按<b>逐位置分类占比差</b>微调 ${a.refine.swaps} 次：在不改变各站新增合计与各位置目标的前提下跨站跨表型换量，让每个位置分类内各站点的占比差都更接近 0，且各分类离散度均不劣于微调前。<br>
       占比差 = 新增后远传占比 − 总表占比，<b>每列合计 = 0</b>；列内离散度由 ${fmt(a.refine.costBefore * 100, 3)}pp 降至 ${fmt(a.refine.costAfter * 100, 3)}pp。`
@@ -1005,7 +1084,7 @@ function renderAlloc() {
     <div class="card-head"><div><div class="card-title">${mo.title}</div><div class="card-sub">${mo.sub}</div></div>
     <span class="tag ${mode === 'diff' ? 'green' : ''}">${mode === 'diff' ? '各列合计 ≈ 0 · 逐位置分类微调 ' + a.refine.swaps + ' 次' : '新增合计 ' + fmt(sum(state.target))}</span></div>
     <div class="table-wrap"><table><thead><tr><th>站点</th>${state.positions.map(p => `<th>${esc(p)}</th>`).join('')}
-      <th>合计</th>${mo.extra ? '<th>行约束 R</th><th>新增/总表数</th>' : ''}</tr></thead><tbody>`;
+      <th>合计</th>${mo.extra ? `<th>${a.rowLocked ? '行约束 R（锁定）' : '行约束 R'}</th><th>新增/总表数</th>` : ''}</tr></thead><tbody>`;
   state.sites.forEach((s, i) => {
     html += `<tr><td>${esc(s)}</td>` + mo.data[i].map(v => {
       const alpha = Math.min(0.14, Math.abs(v) / maxAbsV * 0.14).toFixed(3);
@@ -1028,9 +1107,12 @@ function renderAlloc() {
       `<td class="num">最大 ${pp(Math.max(...a.diffSpread.map(v => v.max)))}</td></tr>`;
   }
   html += '</tbody></table></div>';
-  html += `<div class="mat-note">${mode === 'int' ? '整数校准后各站新增÷总表数与 c 的偏差不超过 ±' +
-      pct(Math.max(...a.rowRatio.map(v => Math.abs(v - a.c))), 4) + '（约 ±' +
-      fmt(Math.max(...a.rowSum.map((v, i) => Math.abs(v - a.R_i[i]))), 1) + ' 表）。' : ''}` +
+  html += `<div class="mat-note">${mode === 'int' ? (a.rowLocked
+      ? '锁定模式下各站新增合计严格等于行约束 R，列合计严格等于各位置目标；各站新增÷总表数范围 ' +
+        pct(Math.min(...a.rowRatio), 4) + '–' + pct(Math.max(...a.rowRatio), 4) + '。'
+      : '整数校准后各站新增÷总表数与 c 的偏差不超过 ±' +
+        pct(Math.max(...a.rowRatio.map(v => Math.abs(v - a.c))), 4) + '（约 ±' +
+        fmt(Math.max(...a.rowSum.map((v, i) => Math.abs(v - a.R_i[i]))), 1) + ' 表）。') : ''}` +
       `${mode === 'diff' ? '逐位置分类微调在不改变各站新增合计、各位置目标的前提下，把各列占比差离散度之和由 ' +
       (a.refine.costBefore * 100).toFixed(3) + 'pp 降至 ' + (a.refine.costAfter * 100).toFixed(3) + 'pp。' : ''}</div></div>`;
   return html;
@@ -1291,6 +1373,16 @@ function bindTabEvents() {
     state.targets[String(state.year)] = state.target.slice();
     saveState(); render(); toast('已更新 ' + state.year + ' 年新增目标并重新分配');
   });
+  document.querySelectorAll('[data-site-target]').forEach(inp => inp.onchange = () => {
+    const s = state.sites[Number(inp.dataset.siteTarget)];
+    const y = String(state.year);
+    state.siteTargets = state.siteTargets || {};
+    state.siteTargets[y] = state.siteTargets[y] || {};
+    const raw = String(inp.value).trim();
+    if (raw === '') delete state.siteTargets[y][s];
+    else state.siteTargets[y][s] = Math.max(0, Math.round(Number(raw) || 0));
+    saveState(); render(); toast('已更新 ' + s + ' 的年底目标并重新分配');
+  });
   const psel = document.getElementById('progressMonthSel');
   if (psel) psel.onchange = () => { ui.progressMonth = psel.value; render(); };
   const ssel = document.getElementById('shareMonthSel');
@@ -1434,7 +1526,8 @@ function renderSettingsBody(close) {
       <b>1. 本地与隐私</b>：页面由 GitHub 仓库 yechi1999/GZ 发布，也可下载 index.html 后离线双击使用；导入的 Excel 只在浏览器内存中解析，聚合结果保存在本机 localStorage，不联网、不上传。页面不含任何预置实例数据。<br><br>
       <b>2. 年初与月度导入</b>：上传七列明细表（站点、册本号、销根号_计数、位置分类、口径、是否远传、简号），按列位置读取，兼容「列1」等表头。文件名含 6 位年月会自动识别月份，含「年初」识别为年初；年度由文件名中的 4 位年份自动识别，仅在导入数据后出现，不预设任何年份。<br><br>
       <b>3. 分类口径</b>：简号=98 → 消防表；室内/室外龙头取原分类；地下且口径≥40 → 地下大表，&lt;40 → 地下小表。册本号首字符 0/5/6 → 人工，1/7/8/9 → 远传；销根号_计数为表数。<br><br>
-      <b>4. 新增分配</b>：在「新增分配」页编辑各位置新增目标，系统按总表占比与迭代比例拟合自动分配到各站，并做整数校准，保证列合计精确、各站新增÷总表数一致；再逐位置分类微调，让每个表型下各办事处的「远传占比 − 总表占比」都更接近 0（行合计与列目标不变），占比差每列合计为 0。<br><br>
+      <b>4. 新增分配</b>：在「新增分配」页编辑各位置新增目标，系统按总表占比与迭代比例拟合自动分配到各站，并做整数校准，保证列合计精确、各站新增÷总表数一致；再逐位置分类微调，让每个表型下各办事处的「远传占比 − 总表占比」都更接近 0（行合计与列目标不变），占比差每列合计为 0。<br>
+      领导下达各办事处年底目标后，可在「按办事处锁定合计（可选）」填入各站「年底远传模式管理目标」，系统自动换算为该站新增 = 年底目标 − 年初远传并锁定行合计；未填站点按总表占比补余，各位置目标仍保留并可编辑，随后再做占比差微调。<br><br>
       <b>5. 月度进度</b>：导入各月明细或进度汇总表后，自动计算当月新增、累计新增、完成率与还剩表数，可导出与年度进度表结构一致的 Excel。<br><br>
       <b>6. 下月计划</b>：1–11 月均正常调动，年度任务按 <b>11 个有效月</b>完成，尽量在 11 月末全部达成，12 月尽量不新增。剩余完成量按<b>净剩余</b>（年度目标 − 累计新增）计算，下月建议按「净剩余 ÷ 剩余有效月数」确定总量，再按各办事处 × 各表型的缺口权重分摊并整数校准；进入 12 月后建议新增为 0，单独列出 11 月末未完成的缺口清单。可导出下月任务清单 Excel。<br><br>
       <b>7. 设置与版本</b>：左下角「设置」集中管理数据备份、使用说明与版本更新；升级前先导出备份，导入备份即可无损迁移。<br><br>
