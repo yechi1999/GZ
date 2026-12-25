@@ -5,9 +5,12 @@
 const STORAGE_KEY = 'local-workbench-v2';
 const LEGACY_STORAGE_KEY = 'local-workbench-v1';
 const UPDATE_URL_KEY = 'local-workbench-update-url';
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.2.1';
 const APP_DATE = '2026-12-25';
 const CHANGELOG = [
+  { v: '2.2.1', date: '2026-12-25', items: [
+    '「进度压力提醒」改为表格全量列出所有项，不再只显示前 8 项，并新增压力倍数与上月实际新增列'
+  ]},
   { v: '2.2.0', date: '2026-12-25', items: [
     '下月计划改为 10 个有效月完成：1–2 月春节可能不调动，按 3–12 月共 10 个有效月滚动均摊净剩余，12 月为最后的查漏补缺月；年度计划月均参考同步改为 ÷ 10',
     '「还剩表数」「剩余待完成（净）」表格正数不再显示 + 号，负值仍保留 − 号；修正各办事处执行明细表列错位'
@@ -1170,11 +1173,15 @@ function renderNextPlan() {
   }
   if (alerts.length) {
     html += `<div class="card"><div class="card-head"><div><div class="card-title">进度压力提醒</div>
-      <div class="card-sub">下月建议新增量超过上月实际增量 1.5 倍且不少于 100 表的站点 × 表型</div></div>
+      <div class="card-sub">下月建议新增量超过上月实际增量 1.5 倍且不少于 100 表的站点 × 表型，全部 ${alerts.length} 项按超出上月产能的幅度从高到低列出</div></div>
       <span class="tag gray">${alerts.length} 项</span></div>
-      <div class="notice" style="line-height:2">${alerts.slice(0, 8).map(a =>
-        `<b>${esc(a.s)} · ${esc(a.pn)}</b>：下月需 ${fmt(a.need)} 表，上月实际 ${fmt(a.actual)} 表`).join('<br>')}
-        ${alerts.length > 8 ? '<br>……另有 ' + (alerts.length - 8) + ' 项' : ''}</div></div>`;
+      <div class="table-wrap"><table><thead><tr><th>站点</th><th>表型</th><th>下月建议新增</th><th>上月实际新增</th><th>压力倍数</th></tr></thead><tbody>` +
+      alerts.map(a => `<tr><td>${esc(a.s)}</td><td>${esc(a.pn)}</td>
+        <td class="num"><b>${fmt(a.need)}</b></td>
+        <td class="num ${a.actual < 0 ? 'neg' : ''}">${fmt(a.actual)}</td>
+        <td class="num">${a.actual > 0 ? (a.need / a.actual).toFixed(1) + '×' : '—'}</td></tr>`).join('') +
+      `</tbody></table></div>
+      <div class="mat-note">压力倍数 = 下月建议新增 ÷ 上月实际新增；上月无新增或减少时以「—」表示，此时建议量相对上月产能偏高，需优先安排。</div></div>`;
   }
   return html;
 }
