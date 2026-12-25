@@ -5,9 +5,13 @@
 const STORAGE_KEY = 'local-workbench-v2';
 const LEGACY_STORAGE_KEY = 'local-workbench-v1';
 const UPDATE_URL_KEY = 'local-workbench-update-url';
-const APP_VERSION = '2.2.1';
+const APP_VERSION = '2.3.0';
 const APP_DATE = '2026-12-25';
 const CHANGELOG = [
+  { v: '2.3.0', date: '2026-12-25', items: [
+    '修正下月计划口径：12 月尽量不新增，1–2 月春节不调动，按 3–11 月共 9 个有效月滚动分摊净剩余，尽量在 11 月末完成；年度计划月均参考同步改为 ÷ 9',
+    '11 月末推进期结束后，12 月建议新增为 0，单独列出「11 月末未完成缺口（按格分摊）」清单，页面与导出 Excel 同步支持'
+  ]},
   { v: '2.2.1', date: '2026-12-25', items: [
     '「进度压力提醒」改为表格全量列出所有项，不再只显示前 8 项，并新增压力倍数与上月实际新增列'
   ]},
@@ -388,9 +392,9 @@ function refineDiffSpread(X, T, Y, sh, C) {
 }
 function maxAbs(a, b) { return Math.max(...a.map((v, i) => Math.abs(v - b[i]))); }
 
-/* ④ 下月计划：1–2 月春节可能不调动，3–12 月共 10 个有效月完成，12 月查漏补缺 */
-const PLAN_START_MONTH = 3, PLAN_END_MONTH = 12;
-const PLAN_MONTHS = PLAN_END_MONTH - PLAN_START_MONTH + 1; // 10 个有效月
+/* ④ 下月计划：1–2 月春节可能不调动，3–11 月共 9 个有效月完成，12 月尽量不新增 */
+const PLAN_START_MONTH = 3, PLAN_END_MONTH = 11;
+const PLAN_MONTHS = PLAN_END_MONTH - PLAN_START_MONTH + 1; // 9 个有效月
 function planContext() {
   const keys = [...new Set([baseMonthKey(),
     ...monthKeys().filter(k => k.indexOf(state.year + '-') === 0 && getRemote(k))])].sort();
@@ -399,33 +403,39 @@ function planContext() {
   return { keys, key, m: Number(key.slice(5, 7)) || 0 };
 }
 function computeNextPlan(remainMat, m) {
-  // 1–2 月为春节不调动期；有效月为 3–12 月共 10 个月，从下个有效月滚动均摊净剩余
+  // 1–2 月春节不调动、12 月尽量不新增；有效月为 3–11 月共 9 个月，赶在 11 月末完成
   const elapsed = Math.max(0, m - (PLAN_START_MONTH - 1));
-  const monthsLeft = Math.max(0, PLAN_MONTHS - elapsed); // 剩余有效月数
+  const monthsLeft = Math.max(0, PLAN_MONTHS - elapsed); // 11 月末前的剩余有效月数
   const nextMonth = Math.min(PLAN_END_MONTH, Math.max(PLAN_START_MONTH, m + 1));
-  const isMakeup = m >= PLAN_END_MONTH - 1;              // 下月为 12 月查漏补缺
+  const isMakeup = m >= PLAN_END_MONTH;                 // 推进期结束，12 月尽量不新增
   const netRemain = Math.round(sum(remainMat.map(sum))); // 净剩余 = 年度目标 − 累计新增
   const grid = remainMat.map(r => r.map(v => Math.max(0, Math.round(v || 0))));
   const gridRemain = sum(grid.map(sum));
-  const budget = Math.max(0, Math.round(netRemain / Math.max(1, monthsLeft)));
+  // 12 月尽量不新增，因此下月建议为 0；gap 为 11 月末仍未完成的净剩余按格分布
+  const budget = monthsLeft > 0 ? Math.max(0, Math.round(netRemain / monthsLeft)) : 0;
   const ns = remainMat.length, np = remainMat[0].length;
-  let plan = zeros(ns, np), exact = null;
-  if (budget > 0 && gridRemain > 0) {
-    const scale = Math.min(1, budget / gridRemain);
-    exact = grid.map(r => r.map(v => v * scale));
-    const base = exact.map(r => r.map(Math.floor));
-    const rest = budget - sum(base.map(sum));
-    const order = [];
-    exact.forEach((r, i) => r.forEach((v, j) => order.push({ i, j, f: v - base[i][j] })));
-    order.sort((a, b) => b.f - a.f || a.i - b.i || a.j - b.j);
-    for (let k = 0; k < rest && order.length; k++) {
-      const t = order[k % order.length];
-      if (base[t.i][t.j] < grid[t.i][t.j]) base[t.i][t.j]++;
+  const allocate = amount => {
+    let out = zeros(ns, np), exact = null;
+    if (amount > 0 && gridRemain > 0) {
+      const scale = Math.min(1, amount / gridRemain);
+      exact = grid.map(r => r.map(v => v * scale));
+      const base = exact.map(r => r.map(Math.floor));
+      const rest = amount - sum(base.map(sum));
+      const order = [];
+      exact.forEach((r, i) => r.forEach((v, j) => order.push({ i, j, f: v - base[i][j] })));
+      order.sort((a, b) => b.f - a.f || a.i - b.i || a.j - b.j);
+      for (let k = 0; k < rest && order.length; k++) {
+        const t = order[k % order.length];
+        if (base[t.i][t.j] < grid[t.i][t.j]) base[t.i][t.j]++;
+      }
+      out = base;
     }
-    plan = base;
-  }
-  return { plan, monthsLeft, nextMonth, isMakeup, totalRemain: netRemain, gridRemain,
-           planTotal: sum(plan.map(sum)), exact };
+    return { out, exact };
+  };
+  const res = allocate(budget), gapRes = monthsLeft > 0 ? null : allocate(netRemain);
+  return { plan: res.out, gap: gapRes ? gapRes.out : zeros(ns, np),
+           monthsLeft, nextMonth, isMakeup, totalRemain: netRemain, gridRemain,
+           planTotal: sum(res.out.map(sum)), exact: res.exact };
 }
 
 /* ---------------- Excel 读写 ---------------- */
@@ -652,10 +662,10 @@ function buildNextPlanSheet() {
   const { key, m, p, targetMat, remain, completed } = d;
   const pos = state.positions, sites = state.sites;
   const title = p.monthsLeft > 0
-    ? `${state.year}年${p.nextMonth}月建议新增任务（基准：${monthLabel(key)}，3–12月共10个有效月，剩余 ${p.monthsLeft} 个月，12月查漏补缺）`
-    : `${state.year}年12月查漏补缺清单（基准：${monthLabel(key)}，3–11月推进已结束）`;
+    ? `${state.year}年${p.nextMonth}月建议新增任务（基准：${monthLabel(key)}，3–11月共9个有效月，剩余 ${p.monthsLeft} 个月，12月尽量不新增）`
+    : `${state.year}年11月末未完成缺口清单（基准：${monthLabel(key)}，12月尽量不新增）`;
   const targetTotal = sum(targetMat.map(sum)), doneTotal = sum(completed.map(sum));
-  const aoa = [[title], [], ['下月建议新增表数'],
+  const aoa = [[title], [], [p.monthsLeft > 0 ? '下月建议新增表数' : '12 月建议新增表数（尽量不新增）'],
     ['站点', ...pos, '站点合计', '累计已完成', '净剩余', '目标达成率']];
   sites.forEach((s, i) => {
     const done = sum(completed[i]);
@@ -664,11 +674,16 @@ function buildNextPlanSheet() {
   });
   aoa.push(['总计', ...colSums(p.plan), sum(p.plan.map(sum)), doneTotal, p.totalRemain,
     targetTotal ? +((targetTotal - p.totalRemain) / targetTotal).toFixed(6) : 0]);
+  if (p.monthsLeft <= 0) {
+    aoa.push([], ['11 月末未完成缺口（按格分摊净剩余，需尽量在 11 月内补齐）'], ['站点', ...pos, '站点合计']);
+    sites.forEach((s, i) => aoa.push([s, ...p.gap[i], sum(p.gap[i])]));
+    aoa.push(['总计', ...colSums(p.gap), sum(p.gap.map(sum))]);
+  }
   aoa.push([], ['剩余待完成（目标表数 − 当前远传；负值表示已超额，总计为净剩余）'], ['站点', ...pos, '站点合计']);
   sites.forEach((s, i) => aoa.push([s, ...remain[i], sum(remain[i])]));
   aoa.push(['总计', ...colSums(remain), p.totalRemain]);
   aoa.push([], ['净剩余 = 年度目标 − 累计已完成 = ' + p.totalRemain +
-    '（按格补缺合计 ' + p.gridRemain + '，建议数按各格缺口权重分摊净剩余）']);
+    '（按格补缺合计 ' + p.gridRemain + '，建议数按各格缺口权重分摊净剩余）；1–2 月春节不调动、12 月尽量不新增，按 3–11 月共 9 个有效月推进']);
   return aoa;
 }
 function exportBackupJson() {
@@ -1098,25 +1113,23 @@ function renderNextPlan() {
   const totalTarget = sum(state.target), cum = sum(completed.map(sum));
   const rate = totalTarget ? cum / totalTarget : 0;
   const afterRate = totalTarget ? (cum + p.planTotal) / totalTarget : 0;
-  const headDesc = m >= 12
-    ? `${state.year} 年 3–11 月推进期已结束，12 月用于查漏补缺`
-    : p.monthsLeft > 0
-      ? `依据 ${esc(monthLabel(key))} 进度，${p.nextMonth} 月建议新增 = 净剩余（年度目标 − 累计新增）÷ ${p.monthsLeft} 个有效月（1–2 月春节不调动，3–12 月共 10 个有效月，剩余 ${p.monthsLeft} 个），按各格缺口权重分摊，确保 12 月末完成，其中 12 月为查漏补缺月`
-      : `已进入 12 月查漏补缺月，下表为按净剩余分摊的需补表数`;
+  const headDesc = p.monthsLeft <= 0
+    ? `${state.year} 年 3–11 月推进期已结束，12 月尽量不新增；下表为 11 月末仍未完成的净剩余缺口（按格分摊），需尽量在 11 月内补齐`
+    : `依据 ${esc(monthLabel(key))} 进度，${p.nextMonth} 月建议新增 = 净剩余（年度目标 − 累计新增）÷ ${p.monthsLeft} 个有效月（1–2 月春节不调动，3–11 月共 9 个有效月，12 月尽量不新增），按各格缺口权重分摊，确保 11 月末完成`;
   const modes = {
-    next:    { title: p.isMakeup ? '12 月查漏补缺需补表数' : state.year + ' 年 ' + p.nextMonth + ' 月建议新增表数',
-               sub: p.monthsLeft > 0 ? '按净剩余 ÷ 剩余有效月数，再按站点 × 表型缺口权重分摊并整数校准' : '按净剩余与各格缺口权重分摊，已超额完成的格子记 0',
-               data: p.plan, fmt: v => fmt(v) },
+    next:    { title: p.monthsLeft > 0 ? state.year + ' 年 ' + p.nextMonth + ' 月建议新增表数' : '11 月末未完成缺口（按格分摊）',
+               sub: p.monthsLeft > 0 ? '按净剩余 ÷ 剩余有效月数，再按站点 × 表型缺口权重分摊并整数校准' : '12 月尽量不新增，以下为 11 月末仍需补齐的净剩余分布（各格记 0 表示已达标）',
+               data: p.monthsLeft > 0 ? p.plan : p.gap, fmt: v => fmt(v) },
     remain:  { title: '截至 ' + monthLabel(key) + ' 剩余待完成（净）', sub: '目标表数 − 当前远传表数；负值表示该格已超额，合计为净剩余',
                data: remain, fmt: v => fmt(v), signed: true },
-    monthly: { title: '年度计划月均参考', sub: '年度分配 ÷ 10（1–2 月春节不调动，按 3–12 月 10 个有效月均摊；未扣减已完成进度）',
+    monthly: { title: '年度计划月均参考', sub: '年度分配 ÷ 9（1–2 月春节不调动、12 月尽量不新增，按 3–11 月 9 个有效月均摊；未扣减已完成进度）',
                data: annualMonthly, fmt: v => fmt(v, 1) },
     last:    { title: '上月实际新增对照', sub: monthLabel(key) + ' 较 ' + monthLabel(d.prevKey) + ' 的远传净增量',
                data: lastDelta, fmt: v => (v > 0 ? '+' : '') + fmt(v), signed: true }
   };
   const mo = modes[ui.planMode] || modes.next;
   let html = `<div class="card">
-    <div class="card-head"><div><div class="card-title">下月新增计划 · ${p.isMakeup ? '12 月查漏补缺' : p.nextMonth + ' 月推进'}</div>
+    <div class="card-head"><div><div class="card-title">下月新增计划 · ${p.monthsLeft > 0 ? p.nextMonth + ' 月推进' : '12 月尽量不新增'}</div>
       <div class="card-sub">${headDesc}</div></div>
       <div class="card-tools">
         <label class="field-inline"><span>基准进度</span>
@@ -1129,27 +1142,28 @@ function renderNextPlan() {
         <div class="kpi-foot">完成率 ${pct(rate, 1)} · 目标 ${fmt(totalTarget)}</div></div>
       <div class="kpi"><div class="kpi-label">剩余待完成（净）</div><div class="kpi-value num">${fmt(p.totalRemain)}</div>
         <div class="kpi-foot">年度目标 − 累计新增 · 按格补缺合计 ${fmt(p.gridRemain)}</div></div>
-      <div class="kpi accent"><div class="kpi-label">${p.isMakeup ? '12 月需补齐' : p.nextMonth + ' 月建议新增'}</div>
+      <div class="kpi accent"><div class="kpi-label">${p.monthsLeft > 0 ? p.nextMonth + ' 月建议新增' : '12 月建议新增'}</div>
         <div class="kpi-value num">${fmt(p.planTotal)}</div>
-        <div class="kpi-foot">${p.monthsLeft > 0 ? '剩余 ' + p.monthsLeft + ' 个有效月均摊' : '查漏补缺全部剩余'}</div></div>
-      <div class="kpi"><div class="kpi-label">下月后预计完成率</div><div class="kpi-value num">${pct(afterRate, 1)}</div>
-        <div class="kpi-foot">${p.monthsLeft > 0 ? '按建议执行至 ' + p.nextMonth + ' 月末' : '补齐后可达 100%'}</div></div>
+        <div class="kpi-foot">${p.monthsLeft > 0 ? '剩余 ' + p.monthsLeft + ' 个有效月均摊' : '12 月尽量不新增，缺口见下表'}</div></div>
+      <div class="kpi"><div class="kpi-label">${p.monthsLeft > 0 ? '下月后预计完成率' : '11 月末完成率'}</div><div class="kpi-value num">${pct(afterRate, 1)}</div>
+        <div class="kpi-foot">${p.monthsLeft > 0 ? '按建议执行至 ' + p.nextMonth + ' 月末' : '净剩余 ' + fmt(p.totalRemain) + ' 表待补齐'}</div></div>
     </div>
     <div class="pills" style="margin-bottom:12px">${Object.keys(modes).map(k =>
       `<button class="pill ${ui.planMode === k ? 'active' : ''}" data-plan-mode="${k}">${modes[k].title}</button>`).join('')}</div>
     <div class="card-head" style="padding:0 0 8px"><div class="card-title" style="font-size:14px">${mo.title}</div>
       <div class="card-sub">${mo.sub}</div></div>
     ${matrixTable(mo.data, sites, pos, mo.fmt, !!mo.signed)}
-    <div class="mat-note">推进规则：1–2 月为春节不调动期，年度任务按 <b>3–12 月共 10 个有效月</b>完成，12 月为查漏补缺月（最后一个有效月）。<b>剩余完成量按净剩余（年度目标 − 累计新增）计算</b>；下月建议按「净剩余 ÷ 剩余有效月数」确定总量，再按各站点 × 表型的缺口权重分摊并做整数校准，已超额完成的格子记 0。目标表数 = 年初远传 + 年度新增分配。</div>
+    <div class="mat-note">推进规则：1–2 月为春节不调动期、12 月尽量不新增，年度任务按 <b>3–11 月共 9 个有效月</b>完成。<b>剩余完成量按净剩余（年度目标 − 累计新增）计算</b>；下月建议按「净剩余 ÷ 剩余有效月数」确定总量，再按各站点 × 表型的缺口权重分摊并做整数校准，已超额完成的格子记 0。11 月末仍未完成的部分单独列为缺口清单，目标表数 = 年初远传 + 年度新增分配。</div>
   </div>`;
 
   html += `<div class="card">
     <div class="card-head"><div><div class="card-title">各办事处执行明细</div>
       <div class="card-sub">年度目标、已完成进度、剩余与下月建议一览</div></div></div>
     <div class="table-wrap"><table><thead><tr><th>办事处</th><th>年度新增目标</th><th>已完成</th>
-      <th>完成率</th><th>净剩余</th><th>${p.isMakeup ? '12 月需补齐' : p.nextMonth + ' 月建议'}</th><th>执行后完成率</th></tr></thead><tbody>`;
+      <th>完成率</th><th>净剩余</th><th>${p.monthsLeft > 0 ? p.nextMonth + ' 月建议' : '11 月末缺口'}</th><th>${p.monthsLeft > 0 ? '执行后完成率' : '补齐后完成率'}</th></tr></thead><tbody>`;
   sites.forEach((s, i) => {
-    const alloc = sum(d.alloc.X[i]), done = sum(completed[i]), rem = sum(remain[i]), plan = sum(p.plan[i]);
+    const alloc = sum(d.alloc.X[i]), done = sum(completed[i]), rem = sum(remain[i]);
+    const plan = p.monthsLeft > 0 ? sum(p.plan[i]) : sum(p.gap[i]);
     const r1 = alloc ? done / alloc : 0, r2 = alloc ? (done + plan) / alloc : 0;
     html += `<tr><td>${esc(s)}</td><td class="num">${fmt(alloc)}</td><td class="num">${fmt(done)}</td>
       <td class="num">${pct(r1, 1)}</td>
@@ -1159,7 +1173,7 @@ function renderNextPlan() {
   const allocTot = sum(d.alloc.X.map(sum));
   html += `<tr class="total-row"><td>总计</td><td class="num">${fmt(allocTot)}</td><td class="num">${fmt(cum)}</td>
     <td class="num">${pct(rate, 1)}</td><td class="num">${fmt(p.totalRemain)}</td>
-    <td class="num">${fmt(p.planTotal)}</td><td class="num">${pct(afterRate, 1)}</td></tr></tbody></table></div>
+    <td class="num">${fmt(p.monthsLeft > 0 ? p.planTotal : sum(p.gap.map(sum)))}</td><td class="num">${pct(afterRate, 1)}</td></tr></tbody></table></div>
   </div>`;
 
   // 压力提示：下月建议明显高于上月实际产能的格子
@@ -1418,7 +1432,7 @@ function renderSettingsBody(close) {
       <b>3. 分类口径</b>：简号=98 → 消防表；室内/室外龙头取原分类；地下且口径≥40 → 地下大表，&lt;40 → 地下小表。册本号首字符 0/5/6 → 人工，1/7/8/9 → 远传；销根号_计数为表数。<br><br>
       <b>4. 新增分配</b>：在「新增分配」页编辑各位置新增目标，系统按总表占比与迭代比例拟合自动分配到各站，并做整数校准，保证列合计精确、各站新增÷总表数一致；再逐位置分类微调，让每个表型下各办事处的「远传占比 − 总表占比」都更接近 0（行合计与列目标不变），占比差每列合计为 0。<br><br>
       <b>5. 月度进度</b>：导入各月明细或进度汇总表后，自动计算当月新增、累计新增、完成率与还剩表数，可导出与年度进度表结构一致的 Excel。<br><br>
-      <b>6. 下月计划</b>：1–2 月为春节不调动期，年度任务按 3–12 月共 <b>10 个有效月</b>完成，12 月为查漏补缺月。剩余完成量按<b>净剩余</b>（年度目标 − 累计新增）计算，下月建议按「净剩余 ÷ 剩余有效月数」确定总量，再按各办事处 × 各表型的缺口权重分摊并整数校准；进入 12 月后直接列出需补齐的净剩余。可导出下月任务清单 Excel。<br><br>
+      <b>6. 下月计划</b>：1–2 月为春节不调动期、12 月尽量不新增，年度任务按 3–11 月共 <b>9 个有效月</b>完成，尽量在 11 月末全部达成。剩余完成量按<b>净剩余</b>（年度目标 − 累计新增）计算，下月建议按「净剩余 ÷ 剩余有效月数」确定总量，再按各办事处 × 各表型的缺口权重分摊并整数校准；进入 12 月后建议新增为 0，单独列出 11 月末未完成的缺口清单。可导出下月任务清单 Excel。<br><br>
       <b>7. 设置与版本</b>：左下角「设置」集中管理数据备份、使用说明与版本更新；升级前先导出备份，导入备份即可无损迁移。<br><br>
       <b>8. 拓展</b>：巡检、欠费、水量、系统维护模块已预留，后续按相同结构独立接入。
     </div>`;
