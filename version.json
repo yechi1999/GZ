@@ -1,6 +1,6 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "date": "2026-12-25",
   "url": "https://yechi1999.github.io/GZ/",
-  "notes": "移除全部预置实例数据；网页源码迁移至 GitHub 仓库 yechi1999/GZ"
+  "notes": "新增分配增加逐位置分类占比差微调，细分到每个表型优化远传与总表占比差"
 }

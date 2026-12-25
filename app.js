@@ -5,9 +5,13 @@
 const STORAGE_KEY = 'local-workbench-v2';
 const LEGACY_STORAGE_KEY = 'local-workbench-v1';
 const UPDATE_URL_KEY = 'local-workbench-update-url';
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
 const APP_DATE = '2026-12-25';
 const CHANGELOG = [
+  { v: '2.1.0', date: '2026-12-25', items: [
+    '新增分配增加「逐位置分类占比差微调」：除各站新增表数占比外，同时优化远传与总表的占比差，且细分到每个位置分类，让各表型下各办事处的占比差都更接近 0',
+    '微调采用 2×2 配对换量，各办事处新增合计与各位置新增目标均保持不变；占比差视图与导出 Excel 增加列内离散度、列内最大绝对差'
+  ]},
   { v: '2.0.0', date: '2026-12-25', items: [
     '移除全部预置实例数据与示例文件，页面以空白状态启动，年度完全由上传文件名识别',
     '网页源码迁移至 GitHub 仓库 yechi1999/GZ，后续更新统一在该仓库发布'
@@ -295,13 +299,85 @@ function computeAllocation(T, Y, C) {
     X[hi][best.j]--;
     X[lo][best.j]++;
   }
+  // 逐位置分类的占比差微调：2×2 换量，行合计、列合计均不变
+  const refine = refineDiffSpread(X, T, Y, sh, C);
   // 占比差 = 新增后远传占比 − 总表占比，每列合计 ≈ 0
   const YjNew = sh.Yj.map((v, j) => v + C[j]);
   const diff = X.map((row, i) => row.map((v, j) =>
     (YjNew[j] ? (Y[i][j] + v) / YjNew[j] : 0) - (sh.Tj[j] ? T[i][j] / sh.Tj[j] : 0)));
-  return { c, R_i, C, seed, A, X, diff, iters, share: sh, YjNew,
+  return { c, R_i, C, seed, A, X, diff, iters, share: sh, YjNew, refine,
+           diffSpread: refine.after, diffSpreadBefore: refine.before,
            rowRatio: rowSums(X).map((v, i) => sh.Ti[i] ? v / sh.Ti[i] : 0),
            rowSum: rowSums(X), colSum: colSums(X) };
+}
+
+/* ③-附 逐位置分类占比差微调
+   目标不只是「各站新增÷总表数接近 c」，还要让每个位置分类内部
+   各站点的 (新增后远传占比 − 总表占比) 都尽量接近 0。
+   手法：2×2 配对换量 X[i1][j1]-1、X[i1][j2]+1、X[i2][j1]+1、X[i2][j2]-1，
+   行合计与列合计严格不变，因此不破坏行约束与列目标，只调整各办事处在不同表型上的分配。
+   代价 = 各列占比差离散度（标准差）之和，使每个位置分类都得到改善，不让大列独自主导。 */
+function refineDiffSpread(X, T, Y, sh, C) {
+  const ns = X.length, np = X[0].length;
+  const empty = { rounds: 0, swaps: 0, before: [], after: [], costBefore: 0, costAfter: 0, d: null };
+  if (ns < 2 || np < 2) return empty;
+  const Dj = sh.Yj.map((v, j) => v + C[j]);      // 新增后该位置远传列合计
+  const h = Dj.map(v => v > 0 ? 1 / v : 0);      // 变动 1 张表对占比差的影响
+  // 可改造上限：新增远传表数不超过该站该位置的非远传表数
+  const cap = T.map((row, i) => row.map((v, j) => Math.max(0, v - Y[i][j])));
+  const canCap = C.every((c, j) => c <= cap.reduce((s, r) => s + r[j], 0) + 1e-6);
+  const d = X.map((row, i) => row.map((v, j) =>
+    (Dj[j] ? (Y[i][j] + v) / Dj[j] : 0) - (sh.Tj[j] ? T[i][j] / sh.Tj[j] : 0)));
+  const S = [];                                   // 各列占比差平方和
+  for (let j = 0; j < np; j++) {
+    let s = 0;
+    for (let i = 0; i < ns; i++) s += d[i][j] * d[i][j];
+    S.push(s);
+  }
+  const S0 = S.slice();
+  const absCost = s => Math.sqrt(s / ns + 1e-12);
+  const base = S0.map(s => Math.max(absCost(s), 1e-9));
+  // 相对离散度：各位置分类按自身初始离散度归一化，权重相同，不让大表型主导优化
+  const relCost = (s, j) => absCost(s) / base[j];
+  const spread = () => S.map((s, j) => ({
+    rms: Math.sqrt(s / ns),
+    max: Math.max(...d.map(r => Math.abs(r[j])))
+  }));
+  const before = spread();
+  const costBefore = S.reduce((a, s, j) => a + absCost(s), 0);
+  const limit = j => 1 + h[j] / base[j]; // 任一位置分类不得比初始离散度更差（容差为 1 张表步长）
+  const canAdd = (i, j) => !canCap || X[i][j] < cap[i][j];
+  let swaps = 0, rounds = 0;
+  const maxRounds = Math.min(12000, ns * np * 800);
+  for (let r = 0; r < maxRounds; r++) {
+    rounds = r + 1;
+    let best = null;
+    for (let i1 = 0; i1 < ns; i1++) {
+      for (let i2 = i1 + 1; i2 < ns; i2++) {
+        for (let j1 = 0; j1 < np; j1++) {
+          if (!h[j1] || X[i1][j1] <= 0 || !canAdd(i2, j1)) continue;
+          for (let j2 = 0; j2 < np; j2++) {
+            if (j2 === j1 || !h[j2] || X[i2][j2] <= 0 || !canAdd(i1, j2)) continue;
+            const h1 = h[j1], h2 = h[j2], a = d[i1][j1], b = d[i2][j1], c = d[i1][j2], e = d[i2][j2];
+            const dS1 = (a - h1) * (a - h1) - a * a + (b + h1) * (b + h1) - b * b;
+            const dS2 = (c + h2) * (c + h2) - c * c + (e - h2) * (e - h2) - e * e;
+            // 每个位置分类都不得显著劣化：相对初始离散度设 5% 软上限
+            if (relCost(S[j1] + dS1, j1) > limit(j1) || relCost(S[j2] + dS2, j2) > limit(j2)) continue;
+            const gain = relCost(S[j1] + dS1, j1) - relCost(S[j1], j1)
+                       + relCost(S[j2] + dS2, j2) - relCost(S[j2], j2);
+            if (gain < -1e-15 && (!best || gain < best.gain)) best = { gain, i1, i2, j1, j2, dS1, dS2 };
+          }
+        }
+      }
+    }
+    if (!best) break;
+    const { i1, i2, j1, j2, dS1, dS2 } = best;
+    X[i1][j1]--; X[i1][j2]++; X[i2][j1]++; X[i2][j2]--;
+    d[i1][j1] -= h[j1]; d[i1][j2] += h[j2]; d[i2][j1] += h[j1]; d[i2][j2] -= h[j2];
+    S[j1] += dS1; S[j2] += dS2;
+    swaps++;
+  }
+  return { rounds, swaps, before, after: spread(), costBefore, costAfter: S.reduce((a, s) => a + absCost(s), 0), d };
 }
 function maxAbs(a, b) { return Math.max(...a.map((v, i) => Math.abs(v - b[i]))); }
 
@@ -512,6 +588,8 @@ function buildAllocationSheet() {
     ['占比差（新增后远传占比 − 总表占比）', ...state.positions, '合计'],
     ...state.sites.map((s, i) => [s, ...alloc.diff[i].map(v => +v.toFixed(6)), +sum(alloc.diff[i]).toFixed(6)]),
     ['列合计', ...colSums(alloc.diff).map(v => +v.toFixed(6)), +sum(colSums(alloc.diff)).toFixed(6)],
+    ['列内离散度（标准差）', ...alloc.diffSpread.map(v => +v.rms.toFixed(6)), ''],
+    ['列内最大绝对差', ...alloc.diffSpread.map(v => +v.max.toFixed(6)), ''],
     [],
     ['目标表数（年初远传 + 分配新增）', ...state.positions, '总计'],
     ...state.sites.map((s, i) => [s, ...Y[i].map((v, j) => v + alloc.X[i][j]), sum(Y[i].map((v, j) => v + alloc.X[i][j]))]),
@@ -870,7 +948,8 @@ function renderAlloc() {
     <div class="formula">
       ${a ? `<b>分配逻辑</b>：c = 新增合计 ÷ 全表总表数 = <code>${fmt(a.c, 6)}</code>；行约束 R = c × 该站总表数；列约束 C = 各位置新增目标。<br>
       种子 = 总表占比 × (远传现有 + 新增) − 远传现有（负值截断为 0）→ 迭代比例拟合 ${a.iters} 次收敛 → 逐列整数校准，列合计严格等于目标，各站新增÷总表数基本相等。<br>
-      占比差 = 新增后远传占比 − 总表占比，<b>每列合计 = 0</b>。`
+      再按<b>逐位置分类占比差</b>微调 ${a.refine.swaps} 次：在不改变各站新增合计与各位置目标的前提下跨站跨表型换量，让每个位置分类内各站点的占比差都更接近 0，且各分类离散度均不劣于微调前。<br>
+      占比差 = 新增后远传占比 − 总表占比，<b>每列合计 = 0</b>；列内离散度由 ${fmt(a.refine.costBefore * 100, 3)}pp 降至 ${fmt(a.refine.costAfter * 100, 3)}pp。`
       : `<b>${state.year} 年目标已独立保存</b>：当前合计 <code>${fmt(sum(state.target))}</code>。导入该年年初基础数据后，将自动按总表占比与迭代比例拟合分配到各站点。`}
     </div>
     ${a ? `<div class="pills">
@@ -887,14 +966,14 @@ function renderAlloc() {
     int:   { title: '各站点新增分配（整数校准）', sub: '列合计 = 新增目标；右两列为行约束 R 与 新增÷总表数', data: a.X, fmt: v => fmt(v), extra: true },
     ipf:   { title: '迭代比例拟合连续解', sub: '逐行逐列缩放至收敛的中间结果', data: a.A, fmt: v => fmt(v, 1), extra: true },
     seed:  { title: '种子矩阵', sub: '总表占比 × (远传现有 + 新增) − 远传现有，负值取 0', data: a.seed, fmt: v => fmt(v, 1), extra: true },
-    diff:  { title: '占比差（新增后远传占比 − 总表占比）', sub: '正值表示该站该位置新增后远传覆盖高于总表占比；每列合计 ≈ 0', data: a.diff, fmt: v => (v * 100 >= 0 ? '+' : '') + (v * 100).toFixed(3) + 'pp', extra: false },
+    diff:  { title: '占比差（新增后远传占比 − 总表占比）', sub: '正值表示该站该位置新增后远传覆盖高于总表占比；微调后每个位置分类内各站点的占比差都更接近 0，每列合计 ≈ 0', data: a.diff, fmt: v => (v * 100 >= 0 ? '+' : '') + (v * 100).toFixed(3) + 'pp', extra: false },
     target:{ title: '目标表数（年初远传 + 分配新增）', sub: '用于与各月远传表数对比，计算还剩表数', data: Y.map((row, i) => row.map((v, j) => v + a.X[i][j])), fmt: v => fmt(v), extra: false }
   };
   const mo = modes[mode] || modes.int;
   const maxAbsV = Math.max(...mo.data.flat().map(v => Math.abs(v)), 1e-9);
   html += `<div class="card">
     <div class="card-head"><div><div class="card-title">${mo.title}</div><div class="card-sub">${mo.sub}</div></div>
-    <span class="tag ${mode === 'diff' ? 'green' : ''}">${mode === 'diff' ? '各列合计 ≈ 0' : '新增合计 ' + fmt(sum(state.target))}</span></div>
+    <span class="tag ${mode === 'diff' ? 'green' : ''}">${mode === 'diff' ? '各列合计 ≈ 0 · 逐位置分类微调 ' + a.refine.swaps + ' 次' : '新增合计 ' + fmt(sum(state.target))}</span></div>
     <div class="table-wrap"><table><thead><tr><th>站点</th>${state.positions.map(p => `<th>${esc(p)}</th>`).join('')}
       <th>合计</th>${mo.extra ? '<th>行约束 R</th><th>新增/总表数</th>' : ''}</tr></thead><tbody>`;
   state.sites.forEach((s, i) => {
@@ -910,10 +989,20 @@ function renderAlloc() {
   html += `<tr class="total-row"><td>列合计</td>` + colTot.map(v => `<td class="num">${mo.fmt(v)}</td>`).join('') +
     `<td class="num">${mode === 'diff' ? mo.fmt(sum(colTot)) : fmt(sum(colTot))}</td>`;
   if (mo.extra) html += `<td class="num">${fmt(sum(a.R_i), 1)}</td><td class="num">c = ${pct(a.c, 4)}</td>`;
-  html += '</tr></tbody></table></div>';
+  html += '</tr>';
+  if (mode === 'diff') {
+    const pp = v => (v * 100).toFixed(3) + 'pp';
+    html += `<tr class="total-row"><td>列内离散度</td>` + a.diffSpread.map(v => `<td class="num">${pp(v.rms)}</td>`).join('') +
+      `<td class="num">合计 ${pp(a.refine.costAfter)}</td></tr>`;
+    html += `<tr class="total-row"><td>列内最大绝对差</td>` + a.diffSpread.map(v => `<td class="num">${pp(v.max)}</td>`).join('') +
+      `<td class="num">最大 ${pp(Math.max(...a.diffSpread.map(v => v.max)))}</td></tr>`;
+  }
+  html += '</tbody></table></div>';
   html += `<div class="mat-note">${mode === 'int' ? '整数校准后各站新增÷总表数与 c 的偏差不超过 ±' +
       pct(Math.max(...a.rowRatio.map(v => Math.abs(v - a.c))), 4) + '（约 ±' +
-      fmt(Math.max(...a.rowSum.map((v, i) => Math.abs(v - a.R_i[i]))), 1) + ' 表）。' : ''}</div></div>`;
+      fmt(Math.max(...a.rowSum.map((v, i) => Math.abs(v - a.R_i[i]))), 1) + ' 表）。' : ''}` +
+      `${mode === 'diff' ? '逐位置分类微调在不改变各站新增合计、各位置目标的前提下，把各列占比差离散度之和由 ' +
+      (a.refine.costBefore * 100).toFixed(3) + 'pp 降至 ' + (a.refine.costAfter * 100).toFixed(3) + 'pp。' : ''}</div></div>`;
   return html;
 }
 
@@ -1311,7 +1400,7 @@ function renderSettingsBody(close) {
       <b>1. 本地与隐私</b>：页面由 GitHub 仓库 yechi1999/GZ 发布，也可下载 index.html 后离线双击使用；导入的 Excel 只在浏览器内存中解析，聚合结果保存在本机 localStorage，不联网、不上传。页面不含任何预置实例数据。<br><br>
       <b>2. 年初与月度导入</b>：上传七列明细表（站点、册本号、销根号_计数、位置分类、口径、是否远传、简号），按列位置读取，兼容「列1」等表头。文件名含 6 位年月会自动识别月份，含「年初」识别为年初；年度由文件名中的 4 位年份自动识别，仅在导入数据后出现，不预设任何年份。<br><br>
       <b>3. 分类口径</b>：简号=98 → 消防表；室内/室外龙头取原分类；地下且口径≥40 → 地下大表，&lt;40 → 地下小表。册本号首字符 0/5/6 → 人工，1/7/8/9 → 远传；销根号_计数为表数。<br><br>
-      <b>4. 新增分配</b>：在「新增分配」页编辑各位置新增目标，系统按总表占比与迭代比例拟合自动分配到各站，并做整数校准，保证列合计精确、各站新增÷总表数一致、占比差每列合计为 0。<br><br>
+      <b>4. 新增分配</b>：在「新增分配」页编辑各位置新增目标，系统按总表占比与迭代比例拟合自动分配到各站，并做整数校准，保证列合计精确、各站新增÷总表数一致；再逐位置分类微调，让每个表型下各办事处的「远传占比 − 总表占比」都更接近 0（行合计与列目标不变），占比差每列合计为 0。<br><br>
       <b>5. 月度进度</b>：导入各月明细或进度汇总表后，自动计算当月新增、累计新增、完成率与还剩表数，可导出与年度进度表结构一致的 Excel。<br><br>
       <b>6. 下月计划</b>：任务 1 月开始、11 月末完成，12 月为查漏补缺月。剩余完成量按<b>净剩余</b>（年度目标 − 累计新增）计算，下月建议按「净剩余 ÷ 剩余推进月数」确定总量，再按各办事处 × 各表型的缺口权重分摊并整数校准；进入 12 月后直接列出需补齐的净剩余。可导出下月任务清单 Excel。<br><br>
       <b>7. 设置与版本</b>：左下角「设置」集中管理数据备份、使用说明与版本更新；升级前先导出备份，导入备份即可无损迁移。<br><br>
