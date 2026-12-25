@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>本地工作台 · 调册本</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">本</div>
+      <div>
+        <div class="brand-title">本地工作台</div>
+        <div class="brand-sub">数据仅存本机 · 离线可用</div>
+      </div>
+    </div>
+
+    <div class="nav-group-label">业务模块</div>
+    <nav id="moduleNav" class="nav"></nav>
+
+    <div class="nav-group-label">工具</div>
+    <div class="nav">
+      <button class="nav-item" data-tool="settings"><span class="nav-icon">设</span><span>设置</span></button>
+    </div>
+
+    <div class="sidebar-foot">
+      <div class="privacy-dot"></div>
+      <div>无服务器 · 无上传<br>Excel 解析与计算均在浏览器完成</div>
+      <div class="version-badge" id="versionBadge"></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title" id="pageTitle">调册本</div>
+        <div class="page-desc" id="pageDesc">年初分配 · 月度进度 · 远传覆盖分析</div>
+      </div>
+      <div class="topbar-actions">
+        <label class="field-inline">
+          <span>年度</span>
+          <select id="yearSelect" class="select"></select>
+        </label>
+        <button class="btn btn-primary" id="quickImportBtn">导入 Excel</button>
+      </div>
+    </header>
+
+    <div id="workspace" class="workspace"></div>
+  </main>
+</div>
+
+<input type="file" id="fileInput" accept=".xlsx,.xls,.json" hidden>
+<div id="modalRoot"></div>
+<div id="toast" class="toast"></div>
+
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
