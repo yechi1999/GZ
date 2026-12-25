@@ -1326,10 +1326,11 @@ function renderSettingsBody(close) {
     </div>
     <div class="notice" style="margin-top:12px">
       <b>更新说明</b>：页面更新不会清除本地数据（数据仅存于当前浏览器）。升级前请先导出备份 JSON，再用新版 HTML 覆盖原文件，最后导入备份即可无损恢复。<br>
-      <b>在线检查</b>：可填写 version.json 清单地址（含 <code>version</code>、<code>date</code>、<code>url</code>、<code>notes</code> 字段）启用版本检测；留空则仅展示当前版本与更新日志，不发起任何网络请求。
+      <b>在线检查</b>：可填写 version.json 清单地址（含 <code>version</code>、<code>date</code>、<code>url</code>、<code>notes</code> 字段）启用版本检测；留空则仅展示当前版本与更新日志，不发起任何网络请求。<br>
+      <b>源码仓库</b>：https://github.com/yechi1999/GZ （后续所有更新均在此发布，在线清单地址：<code>https://yechi1999.github.io/GZ/version.json</code>）
     </div>
     <div class="field-row" style="margin-top:12px">
-      <input class="input" id="updateUrlInput" placeholder="更新清单地址（可选，如 https://example.com/version.json）" value="${esc(url)}">
+      <input class="input" id="updateUrlInput" placeholder="https://yechi1999.github.io/GZ/version.json" value="${esc(url)}">
       <button class="btn btn-sm" id="saveUpdateUrl">保存地址</button>
     </div>
     <div class="update-result" id="updateResult"></div>
