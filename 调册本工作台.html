@@ -338,9 +338,12 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 const STORAGE_KEY = 'local-workbench-v2';
 const LEGACY_STORAGE_KEY = 'local-workbench-v1';
 const UPDATE_URL_KEY = 'local-workbench-update-url';
-const APP_VERSION = '2.5.1';
+const APP_VERSION = '2.5.2';
 const APP_DATE = '2026-12-25';
 const CHANGELOG = [
+  { v: '2.5.2', date: '2026-12-25', items: [
+    '调册本标签页顺序调整为：总览 → 月度进度 → 下月计划 → 占比分析 → 新增分配 → 数据管理'
+  ]},
   { v: '2.5.1', date: '2026-12-25', items: [
     '总览「各站点完成情况」柱状图每个站点后新增该站剩余总数（该站新增目标 − 累计新增），已达成显示「已完成」',
     '副标题补充剩余总数口径说明'
@@ -1160,8 +1163,8 @@ function render() {
     return;
   }
   const tabs = [
-    ['overview', '总览'], ['share', '占比分析'], ['alloc', '新增分配'],
-    ['progress', '月度进度'], ['plan', '下月计划'], ['data', '数据管理']
+    ['overview', '总览'], ['progress', '月度进度'], ['plan', '下月计划'],
+    ['share', '占比分析'], ['alloc', '新增分配'], ['data', '数据管理']
   ];
   let html = `<div class="tabs">${tabs.map(([id, name]) =>
     `<button class="tab ${ui.tab === id ? 'active' : ''}" data-tab="${id}">${name}</button>`).join('')}</div>`;
