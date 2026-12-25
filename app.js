@@ -5,9 +5,13 @@
 const STORAGE_KEY = 'local-workbench-v2';
 const LEGACY_STORAGE_KEY = 'local-workbench-v1';
 const UPDATE_URL_KEY = 'local-workbench-update-url';
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 const APP_DATE = '2026-12-25';
 const CHANGELOG = [
+  { v: '2.4.0', date: '2026-12-25', items: [
+    '1–2 月也纳入正常调动，年度任务按 1–11 月共 11 个有效月滚动分摊净剩余，尽量在 11 月末完成；12 月仍尽量不新增',
+    '年度计划月均参考同步改为 ÷ 11，页面说明与导出 Excel 口径一致'
+  ]},
   { v: '2.3.0', date: '2026-12-25', items: [
     '修正下月计划口径：12 月尽量不新增，1–2 月春节不调动，按 3–11 月共 9 个有效月滚动分摊净剩余，尽量在 11 月末完成；年度计划月均参考同步改为 ÷ 9',
     '11 月末推进期结束后，12 月建议新增为 0，单独列出「11 月末未完成缺口（按格分摊）」清单，页面与导出 Excel 同步支持'
@@ -392,9 +396,9 @@ function refineDiffSpread(X, T, Y, sh, C) {
 }
 function maxAbs(a, b) { return Math.max(...a.map((v, i) => Math.abs(v - b[i]))); }
 
-/* ④ 下月计划：1–2 月春节可能不调动，3–11 月共 9 个有效月完成，12 月尽量不新增 */
-const PLAN_START_MONTH = 3, PLAN_END_MONTH = 11;
-const PLAN_MONTHS = PLAN_END_MONTH - PLAN_START_MONTH + 1; // 9 个有效月
+/* ④ 下月计划：1–11 月共 11 个有效月完成，12 月尽量不新增 */
+const PLAN_START_MONTH = 1, PLAN_END_MONTH = 11;
+const PLAN_MONTHS = PLAN_END_MONTH - PLAN_START_MONTH + 1; // 11 个有效月
 function planContext() {
   const keys = [...new Set([baseMonthKey(),
     ...monthKeys().filter(k => k.indexOf(state.year + '-') === 0 && getRemote(k))])].sort();
@@ -403,7 +407,7 @@ function planContext() {
   return { keys, key, m: Number(key.slice(5, 7)) || 0 };
 }
 function computeNextPlan(remainMat, m) {
-  // 1–2 月春节不调动、12 月尽量不新增；有效月为 3–11 月共 9 个月，赶在 11 月末完成
+  // 1–11 月均正常调动，共 11 个有效月，赶在 11 月末完成；12 月尽量不新增
   const elapsed = Math.max(0, m - (PLAN_START_MONTH - 1));
   const monthsLeft = Math.max(0, PLAN_MONTHS - elapsed); // 11 月末前的剩余有效月数
   const nextMonth = Math.min(PLAN_END_MONTH, Math.max(PLAN_START_MONTH, m + 1));
@@ -662,7 +666,7 @@ function buildNextPlanSheet() {
   const { key, m, p, targetMat, remain, completed } = d;
   const pos = state.positions, sites = state.sites;
   const title = p.monthsLeft > 0
-    ? `${state.year}年${p.nextMonth}月建议新增任务（基准：${monthLabel(key)}，3–11月共9个有效月，剩余 ${p.monthsLeft} 个月，12月尽量不新增）`
+    ? `${state.year}年${p.nextMonth}月建议新增任务（基准：${monthLabel(key)}，1–11月共11个有效月，剩余 ${p.monthsLeft} 个月，12月尽量不新增）`
     : `${state.year}年11月末未完成缺口清单（基准：${monthLabel(key)}，12月尽量不新增）`;
   const targetTotal = sum(targetMat.map(sum)), doneTotal = sum(completed.map(sum));
   const aoa = [[title], [], [p.monthsLeft > 0 ? '下月建议新增表数' : '12 月建议新增表数（尽量不新增）'],
@@ -683,7 +687,7 @@ function buildNextPlanSheet() {
   sites.forEach((s, i) => aoa.push([s, ...remain[i], sum(remain[i])]));
   aoa.push(['总计', ...colSums(remain), p.totalRemain]);
   aoa.push([], ['净剩余 = 年度目标 − 累计已完成 = ' + p.totalRemain +
-    '（按格补缺合计 ' + p.gridRemain + '，建议数按各格缺口权重分摊净剩余）；1–2 月春节不调动、12 月尽量不新增，按 3–11 月共 9 个有效月推进']);
+    '（按格补缺合计 ' + p.gridRemain + '，建议数按各格缺口权重分摊净剩余）；12 月尽量不新增，按 1–11 月共 11 个有效月推进']);
   return aoa;
 }
 function exportBackupJson() {
@@ -1114,15 +1118,15 @@ function renderNextPlan() {
   const rate = totalTarget ? cum / totalTarget : 0;
   const afterRate = totalTarget ? (cum + p.planTotal) / totalTarget : 0;
   const headDesc = p.monthsLeft <= 0
-    ? `${state.year} 年 3–11 月推进期已结束，12 月尽量不新增；下表为 11 月末仍未完成的净剩余缺口（按格分摊），需尽量在 11 月内补齐`
-    : `依据 ${esc(monthLabel(key))} 进度，${p.nextMonth} 月建议新增 = 净剩余（年度目标 − 累计新增）÷ ${p.monthsLeft} 个有效月（1–2 月春节不调动，3–11 月共 9 个有效月，12 月尽量不新增），按各格缺口权重分摊，确保 11 月末完成`;
+    ? `${state.year} 年 1–11 月推进期已结束，12 月尽量不新增；下表为 11 月末仍未完成的净剩余缺口（按格分摊），需尽量在 11 月内补齐`
+    : `依据 ${esc(monthLabel(key))} 进度，${p.nextMonth} 月建议新增 = 净剩余（年度目标 − 累计新增）÷ ${p.monthsLeft} 个有效月（1–11 月共 11 个有效月，12 月尽量不新增），按各格缺口权重分摊，确保 11 月末完成`;
   const modes = {
     next:    { title: p.monthsLeft > 0 ? state.year + ' 年 ' + p.nextMonth + ' 月建议新增表数' : '11 月末未完成缺口（按格分摊）',
                sub: p.monthsLeft > 0 ? '按净剩余 ÷ 剩余有效月数，再按站点 × 表型缺口权重分摊并整数校准' : '12 月尽量不新增，以下为 11 月末仍需补齐的净剩余分布（各格记 0 表示已达标）',
                data: p.monthsLeft > 0 ? p.plan : p.gap, fmt: v => fmt(v) },
     remain:  { title: '截至 ' + monthLabel(key) + ' 剩余待完成（净）', sub: '目标表数 − 当前远传表数；负值表示该格已超额，合计为净剩余',
                data: remain, fmt: v => fmt(v), signed: true },
-    monthly: { title: '年度计划月均参考', sub: '年度分配 ÷ 9（1–2 月春节不调动、12 月尽量不新增，按 3–11 月 9 个有效月均摊；未扣减已完成进度）',
+    monthly: { title: '年度计划月均参考', sub: '年度分配 ÷ 11（12 月尽量不新增，按 1–11 月 11 个有效月均摊；未扣减已完成进度）',
                data: annualMonthly, fmt: v => fmt(v, 1) },
     last:    { title: '上月实际新增对照', sub: monthLabel(key) + ' 较 ' + monthLabel(d.prevKey) + ' 的远传净增量',
                data: lastDelta, fmt: v => (v > 0 ? '+' : '') + fmt(v), signed: true }
@@ -1153,7 +1157,7 @@ function renderNextPlan() {
     <div class="card-head" style="padding:0 0 8px"><div class="card-title" style="font-size:14px">${mo.title}</div>
       <div class="card-sub">${mo.sub}</div></div>
     ${matrixTable(mo.data, sites, pos, mo.fmt, !!mo.signed)}
-    <div class="mat-note">推进规则：1–2 月为春节不调动期、12 月尽量不新增，年度任务按 <b>3–11 月共 9 个有效月</b>完成。<b>剩余完成量按净剩余（年度目标 − 累计新增）计算</b>；下月建议按「净剩余 ÷ 剩余有效月数」确定总量，再按各站点 × 表型的缺口权重分摊并做整数校准，已超额完成的格子记 0。11 月末仍未完成的部分单独列为缺口清单，目标表数 = 年初远传 + 年度新增分配。</div>
+    <div class="mat-note">推进规则：1–11 月均正常调动，年度任务按 <b>1–11 月共 11 个有效月</b>完成，12 月尽量不新增。<b>剩余完成量按净剩余（年度目标 − 累计新增）计算</b>；下月建议按「净剩余 ÷ 剩余有效月数」确定总量，再按各站点 × 表型的缺口权重分摊并做整数校准，已超额完成的格子记 0。11 月末仍未完成的部分单独列为缺口清单，目标表数 = 年初远传 + 年度新增分配。</div>
   </div>`;
 
   html += `<div class="card">
@@ -1432,7 +1436,7 @@ function renderSettingsBody(close) {
       <b>3. 分类口径</b>：简号=98 → 消防表；室内/室外龙头取原分类；地下且口径≥40 → 地下大表，&lt;40 → 地下小表。册本号首字符 0/5/6 → 人工，1/7/8/9 → 远传；销根号_计数为表数。<br><br>
       <b>4. 新增分配</b>：在「新增分配」页编辑各位置新增目标，系统按总表占比与迭代比例拟合自动分配到各站，并做整数校准，保证列合计精确、各站新增÷总表数一致；再逐位置分类微调，让每个表型下各办事处的「远传占比 − 总表占比」都更接近 0（行合计与列目标不变），占比差每列合计为 0。<br><br>
       <b>5. 月度进度</b>：导入各月明细或进度汇总表后，自动计算当月新增、累计新增、完成率与还剩表数，可导出与年度进度表结构一致的 Excel。<br><br>
-      <b>6. 下月计划</b>：1–2 月为春节不调动期、12 月尽量不新增，年度任务按 3–11 月共 <b>9 个有效月</b>完成，尽量在 11 月末全部达成。剩余完成量按<b>净剩余</b>（年度目标 − 累计新增）计算，下月建议按「净剩余 ÷ 剩余有效月数」确定总量，再按各办事处 × 各表型的缺口权重分摊并整数校准；进入 12 月后建议新增为 0，单独列出 11 月末未完成的缺口清单。可导出下月任务清单 Excel。<br><br>
+      <b>6. 下月计划</b>：1–11 月均正常调动，年度任务按 <b>11 个有效月</b>完成，尽量在 11 月末全部达成，12 月尽量不新增。剩余完成量按<b>净剩余</b>（年度目标 − 累计新增）计算，下月建议按「净剩余 ÷ 剩余有效月数」确定总量，再按各办事处 × 各表型的缺口权重分摊并整数校准；进入 12 月后建议新增为 0，单独列出 11 月末未完成的缺口清单。可导出下月任务清单 Excel。<br><br>
       <b>7. 设置与版本</b>：左下角「设置」集中管理数据备份、使用说明与版本更新；升级前先导出备份，导入备份即可无损迁移。<br><br>
       <b>8. 拓展</b>：巡检、欠费、水量、系统维护模块已预留，后续按相同结构独立接入。
     </div>`;
