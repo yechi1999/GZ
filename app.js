@@ -5,9 +5,13 @@
 const STORAGE_KEY = 'local-workbench-v2';
 const LEGACY_STORAGE_KEY = 'local-workbench-v1';
 const UPDATE_URL_KEY = 'local-workbench-update-url';
-const APP_VERSION = '2.5.0';
+const APP_VERSION = '2.5.1';
 const APP_DATE = '2026-12-25';
 const CHANGELOG = [
+  { v: '2.5.1', date: '2026-12-25', items: [
+    '总览「各站点完成情况」柱状图每个站点后新增该站剩余总数（该站新增目标 − 累计新增），已达成显示「已完成」',
+    '副标题补充剩余总数口径说明'
+  ]},
   { v: '2.5.0', date: '2026-12-25', items: [
     '「新增分配」保留按具体位置的目标填空，新增可选的「按办事处锁定合计」：填入领导下达的各办事处年底远传模式管理目标后，自动换算为该站新增并锁定行合计，未填站点按总表占比补余',
     '锁定时先满足行合计与位置目标，再进行逐位置分类占比差微调；页面与导出 Excel 同步显示锁定状态与行约束，按年度独立保存'
@@ -869,7 +873,7 @@ function renderOverview() {
     </div>
     <div class="card">
       <div class="card-head"><div><div class="card-title">各站点完成情况</div>
-      <div class="card-sub">${esc(monthLabel(latest))}累计新增 ÷ 该站新增目标</div></div></div>
+      <div class="card-sub">${esc(monthLabel(latest))}累计新增 ÷ 该站新增目标；右侧为该站剩余总数（新增目标 − 累计新增）</div></div></div>
       ${siteProgressBars(latest, Y0)}
     </div>
   </div>`;
@@ -950,9 +954,12 @@ function siteProgressBars(latestKey, Y0) {
     const cum = sum(R[i]) - (Y0 ? sum(Y0[i]) : 0);
     const target = alloc.rowSum[i];
     const rate = target ? cum / target : 0;
+    const remain = target - cum;
+    const remainTxt = remain > 0 ? '剩余 ' + fmt(remain) : remain < 0 ? '超额 ' + fmt(-remain) : '已完成';
     rows += `<div class="bar-row"><span class="bar-name">${esc(s)}</span>
       <div class="bar-track"><div class="bar-fill ${rate >= 1 ? 'done' : ''}" style="width:${Math.min(100, Math.max(0, rate * 100))}%"></div></div>
-      <span class="bar-val num">${fmt(cum)} / ${fmt(target)} <b style="color:${rate >= 1 ? 'var(--green)' : 'var(--text)'}">${pct(rate, 1)}</b></span></div>`;
+      <span class="bar-val num">${fmt(cum)} / ${fmt(target)} <b style="color:${rate >= 1 ? 'var(--green)' : 'var(--text)'}">${pct(rate, 1)}</b></span>
+      <span class="bar-remain num ${remain > 0 ? '' : 'done'}">${remainTxt}</span></div>`;
   });
   return rows;
 }
